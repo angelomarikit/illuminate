@@ -148,12 +148,37 @@
 
 .ssm-slot-staff {
   grid-column: 1 / -1;
-  display: grid;
-  grid-template-columns: 1.4fr 0.8fr 0.8fr;
-  gap: 12px;
-  align-items: end;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   padding-top: 4px;
   border-top: 1px dashed var(--line, #e8e8e8);
+}
+
+.ssm-share-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ssm-share-head strong {
+  font-size: 0.84rem;
+}
+
+.ssm-share-head span {
+  font-size: 0.75rem;
+  color: var(--muted, #6b6b6b);
+}
+
+.ssm-share-row {
+  display: grid;
+  grid-template-columns: 1.4fr 0.8fr 0.8fr auto;
+  gap: 12px;
+  align-items: end;
+}
+
+.ssm-share-remove {
+  margin-bottom: 2px;
 }
 
 .ssm-extras {
@@ -290,7 +315,7 @@
     grid-column: 1 / -1;
   }
 
-  .ssm-slot-staff {
+  .ssm-share-row {
     grid-template-columns: 1fr;
   }
 }

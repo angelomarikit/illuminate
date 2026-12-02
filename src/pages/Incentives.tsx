@@ -30,6 +30,8 @@ type Payout = {
   source: 'manual' | 'pos_sales_by' | 'session_finished'
   status: 'draft' | 'approved' | 'paid'
   notes: string | null
+  customer_name?: string | null
+  service_name?: string | null
 }
 type ProfileOpt = { id: string; full_name: string }
 type PeriodPreset = 'daily' | 'weekly' | 'monthly' | 'custom'
@@ -83,6 +85,20 @@ function formatRangeLabel(start: string, end: string) {
     year: 'numeric',
   })
   return `${a} – ${b}`
+}
+
+function detailFromPayout(p: Payout) {
+  if (p.customer_name || p.service_name) {
+    return {
+      client: p.customer_name || '',
+      service: p.service_name || '',
+    }
+  }
+  const parts = (p.notes || '').split(' · ').map((part) => part.trim()).filter(Boolean)
+  if (parts.length >= 3) {
+    return { service: parts[0], client: parts.slice(2).join(' · ') }
+  }
+  return { client: '', service: '' }
 }
 
 const TYPE_LABEL: Record<IncentiveType, string> = {
@@ -427,11 +443,21 @@ export function Incentives() {
   }, [filteredPayouts])
 
   const byStaffTotals = useMemo(() => {
-    const map = new Map<string, number>()
+    const map = new Map<
+      string,
+      { service: number; product: number; upsell: number }
+    >()
     for (const p of filteredPayouts) {
-      map.set(p.staff_name, (map.get(p.staff_name) || 0) + p.final_amount)
+      const cur = map.get(p.staff_name) ?? { service: 0, product: 0, upsell: 0 }
+      if (p.incentive_type === 'service_commission') cur.service += p.final_amount
+      else if (p.incentive_type === 'product_incentive') cur.product += p.final_amount
+      else if (p.incentive_type === 'upsell') cur.upsell += p.final_amount
+      map.set(p.staff_name, cur)
     }
-    return [...map.entries()].sort((a, b) => b[1] - a[1])
+    return [...map.entries()].sort(
+      (a, b) =>
+        b[1].service + b[1].product + b[1].upsell - (a[1].service + a[1].product + a[1].upsell),
+    )
   }, [filteredPayouts])
 
   return (
@@ -439,7 +465,7 @@ export function Incentives() {
       <PageHeader
         kicker="HR"
         title="Incentives & commission"
-        subtitle="Service and upsell incentives are typed by staff. Compute service commission from POS Sales by, or add either type manually."
+        subtitle="Each staff has their own service commission, product incentive, and upsell. A visit can be split across up to 3 staff."
         actions={
           <button
             className="btn btn-primary"
@@ -621,30 +647,36 @@ export function Incentives() {
                 ))}
               </div>
 
-              {byStaffTotals.length > 1 ? (
-                <div
-                  style={{
-                    display: 'grid',
-                    gap: 8,
-                    gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))',
-                  }}
-                >
-                  {byStaffTotals.map(([name, amount]) => (
-                    <button
-                      key={name}
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      style={{
-                        justifyContent: 'space-between',
-                        textAlign: 'left',
-                        border: '1px solid var(--line)',
-                      }}
-                      onClick={() => setStaffFilter(name)}
-                    >
-                      <span>{name}</span>
-                      <strong>{formatCurrency(amount)}</strong>
-                    </button>
-                  ))}
+              {byStaffTotals.length > 0 ? (
+                <div className="table-wrap">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Staff</th>
+                        <th>Service commission</th>
+                        <th>Product incentive</th>
+                        <th>Upsell incentive</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {byStaffTotals.map(([name, amounts]) => (
+                        <tr key={name}>
+                          <td>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              onClick={() => setStaffFilter(name)}
+                            >
+                              {name}
+                            </button>
+                          </td>
+                          <td>{formatCurrency(amounts.service)}</td>
+                          <td>{formatCurrency(amounts.product)}</td>
+                          <td>{formatCurrency(amounts.upsell)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               ) : null}
             </div>
@@ -768,6 +800,8 @@ export function Incentives() {
                         <th>Staff</th>
                         <th>Period</th>
                         <th>Type</th>
+                        <th>Client</th>
+                        <th>Service</th>
                         <th>Sales</th>
                         <th>Incentive</th>
                         <th>Source</th>
@@ -776,7 +810,9 @@ export function Incentives() {
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredPayouts.map((p) => (
+                      {filteredPayouts.map((p) => {
+                        const detail = detailFromPayout(p)
+                        return (
                         <tr key={p.id}>
                           <td>
                             <strong>{p.staff_name}</strong>
@@ -790,6 +826,8 @@ export function Incentives() {
                             {formatRangeLabel(p.period_start, p.period_end)}
                           </td>
                           <td>{TYPE_LABEL[p.incentive_type]}</td>
+                          <td>{detail.client || '—'}</td>
+                          <td>{detail.service || '—'}</td>
                           <td>{formatCurrency(p.sales_amount)}</td>
                           <td>
                             <strong>{formatCurrency(p.final_amount)}</strong>
@@ -825,7 +863,8 @@ export function Incentives() {
                             ) : null}
                           </td>
                         </tr>
-                      ))}
+                        )
+                      })}
                     </tbody>
                   </table>
                 </div>

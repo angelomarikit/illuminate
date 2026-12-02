@@ -100,13 +100,13 @@ After setup.sql, also run (in order):
    - Paste the contents of `supabase/functions/send-sms/index.ts`
    - Turn **Verify JWT** **OFF** (auth is checked inside the function; this fixes browser CORS preflight)
 3. **Secrets** (Dashboard → Edge Functions → Secrets, or Project Settings → Edge Functions):
-   - `ITEXMO_EMAIL` — Itexmo login email/username
-   - `ITEXMO_PASSWORD` — Itexmo password (never put in git / `VITE_*`)
-   - `ITEXMO_API_CODE` — e.g. `PR-ILLUM262840_950PR` (copy from Itexmo dashboard; never commit to git)
+   - `ITEXMO_EMAIL` — `illuminateaestheticscenter@gmail.com` (Itexmo Profile email, not the username)
+   - `ITEXMO_PASSWORD` — that account’s dashboard password (never put in git / `VITE_*`)
+   - `ITEXMO_API_CODE` — `PR-ILLUM594659_XXQTI` (never commit a different code over this by accident)
    - Optional: `ITEXMO_SENDER_ID`, `SMS_CRON_SECRET`
    - API is `https://api.itexmo.com/api/broadcast` (V5). Classic `php_api` is broken (empty/500).
-   - `ITEXMO_EMAIL` must be the **account email** from Itexmo Profile (Username `Illuminate` fails API auth).
-   - `ITEXMO_PASSWORD` = dashboard password; `ITEXMO_API_CODE` = copy from dashboard.
+   - `ITEXMO_EMAIL` must be the **account email** from Itexmo Profile. A username fails API auth.
+   - `ITEXMO_PASSWORD` = dashboard password for `illuminateaestheticscenter@gmail.com`; `ITEXMO_API_CODE` = `PR-ILLUM594659_XXQTI`.
    - If you get **Authorization error**: credentials worked, but Itexmo IP whitelist is blocking Supabase. Disable IP whitelisting in the Itexmo dashboard / ask support to allow API calls without whitelist. Do not set `ITEXMO_SENDER_ID` unless Itexmo approved that sender.
 4. In the app: **System → SMS reminders** — templates, lead time, test send, log.
 5. Schedule due reminders every 5–10 minutes (Dashboard → Edge Functions → `send-sms` → Schedules), body:

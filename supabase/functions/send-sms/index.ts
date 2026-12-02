@@ -291,7 +291,7 @@ async function sendItexmo(phone: string, message: string, clientId?: string) {
     if (isCredentialError(msg)) {
       throw new Error(
         `${msg} — API Email currently set to "${ITEXMO_EMAIL}" (passwordLen=${ITEXMO_PASSWORD.length}, apiCode=${ITEXMO_API_CODE}). ` +
-          'Use the Itexmo Profile EMAIL + matching password for this ApiCode (not Username "Illuminate").',
+          'Use the Itexmo Profile EMAIL illuminateaestheticscenter@gmail.com + the matching password for ApiCode PR-ILLUM594659_XXQTI (not the account username).',
       )
     }
     if (/authorization/i.test(msg)) {

@@ -47,6 +47,12 @@ export type SessionPackageForModal = {
 
 export type SessionSlotStatus = 'pending' | 'scheduled' | 'finished' | 'cancelled' | 'no_show'
 
+type StaffShare = {
+  staffName: string
+  incentiveAmount: string
+  upsellAmount: string
+}
+
 type SlotDraft = {
   id: string | null
   sessionNumber: number
@@ -54,9 +60,8 @@ type SlotDraft = {
   scheduledTime: string
   status: SessionSlotStatus
   notes: string
-  handledBy: string
-  incentiveAmount: string
-  upsellAmount: string
+  /** Up to 3 staff. Service commission and upsell can be split. */
+  shares: StaffShare[]
   /** Optional extras beyond service BOM; only saved when status is finished. */
   extraSupplies: ExtraSupplyLine[]
 }
@@ -84,6 +89,72 @@ const STATUS_OPTIONS: { value: SessionSlotStatus; label: string }[] = [
   { value: 'no_show', label: 'No show' },
 ]
 
+function emptyShare(staffName = ''): StaffShare {
+  return { staffName, incentiveAmount: '', upsellAmount: '' }
+}
+
+function moneyField(value: number) {
+  return value > 0 ? String(value) : ''
+}
+
+function sharesFromRow(
+  raw: unknown,
+  handledBy: string,
+  incentive: number,
+  upsell: number,
+): StaffShare[] {
+  if (Array.isArray(raw)) {
+    const parsed = raw
+      .map((item) => {
+        const row = item as {
+          staffName?: string
+          staff_name?: string
+          incentiveAmount?: number | string
+          incentive_amount?: number | string
+          upsellAmount?: number | string
+          upsell_amount?: number | string
+        }
+        const staffName = String(row.staffName || row.staff_name || '').trim()
+        const inc = Number(row.incentiveAmount ?? row.incentive_amount ?? 0)
+        const up = Number(row.upsellAmount ?? row.upsell_amount ?? 0)
+        return {
+          staffName,
+          incentiveAmount: moneyField(inc),
+          upsellAmount: moneyField(up),
+        }
+      })
+      .filter((share) => share.staffName)
+      .slice(0, 3)
+    if (parsed.length) return parsed
+  }
+  return [
+    {
+      staffName: handledBy,
+      incentiveAmount: moneyField(incentive),
+      upsellAmount: moneyField(upsell),
+    },
+  ]
+}
+
+function namedShares(shares: StaffShare[]) {
+  const seen = new Set<string>()
+  const out: { name: string; incentive: number; upsell: number }[] = []
+  for (const share of shares) {
+    const name = share.staffName.trim()
+    if (!name) continue
+    const key = name.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      name,
+      incentive: Math.max(0, Number(share.incentiveAmount) || 0),
+      upsell: Math.max(0, Number(share.upsellAmount) || 0),
+    })
+    if (out.length === 3) break
+  }
+  return out
+}
+
 function emptySlots(total: number, used: number, defaultHandler = ''): SlotDraft[] {
   return Array.from({ length: Math.max(1, total) }, (_, i) => {
     const n = i + 1
@@ -94,9 +165,7 @@ function emptySlots(total: number, used: number, defaultHandler = ''): SlotDraft
       scheduledTime: '',
       status: n <= used ? ('finished' as const) : ('pending' as const),
       notes: '',
-      handledBy: defaultHandler,
-      incentiveAmount: '',
-      upsellAmount: '',
+      shares: [emptyShare(defaultHandler)],
       extraSupplies: [],
     }
   })
@@ -136,14 +205,24 @@ export function SessionScheduleModal({
       const itemBranchOr = inventoryCatalogBranchOrFilter(branchId)
       if (itemBranchOr) itemQ = itemQ.or(itemBranchOr)
 
-      const [{ data, error: err }, { data: profileRows }, { data: itemRows }] = await Promise.all([
-        supabase
-          .from('client_session_slots')
-          .select(
-            'id, session_number, scheduled_date, scheduled_time, status, notes, handled_by, incentive_amount, upsell_amount',
-          )
-          .eq('package_id', pkg.id)
-          .order('session_number'),
+      const slotSelect =
+        'id, session_number, scheduled_date, scheduled_time, status, notes, handled_by, incentive_amount, upsell_amount, staff_shares'
+      const slotWithShares = await supabase
+        .from('client_session_slots')
+        .select(slotSelect)
+        .eq('package_id', pkg.id)
+        .order('session_number')
+      const slotQuery = slotWithShares.error?.message.includes('staff_shares')
+        ? await supabase
+            .from('client_session_slots')
+            .select(
+              'id, session_number, scheduled_date, scheduled_time, status, notes, handled_by, incentive_amount, upsell_amount',
+            )
+            .eq('package_id', pkg.id)
+            .order('session_number')
+        : slotWithShares
+
+      const [{ data: profileRows }, { data: itemRows }] = await Promise.all([
         supabase
           .from('profiles')
           .select('id, full_name, role')
@@ -151,6 +230,8 @@ export function SessionScheduleModal({
           .order('full_name'),
         itemQ,
       ])
+      const data = slotQuery.data
+      const err = slotQuery.error
 
       if (cancelled) return
 
@@ -196,6 +277,7 @@ export function SessionScheduleModal({
                   handled_by?: string | null
                   incentive_amount?: number | null
                   upsell_amount?: number | null
+                  staff_shares?: unknown
                 }
               | undefined
             const timeRaw = row?.scheduled_time ? String(row.scheduled_time) : ''
@@ -212,9 +294,12 @@ export function SessionScheduleModal({
                 (row?.status as SessionSlotStatus) ||
                 (n <= pkg.sessions_used ? 'finished' : 'pending'),
               notes: row?.notes ?? '',
-              handledBy: (row?.handled_by as string) || defaultHandler,
-              incentiveAmount: incentive > 0 ? String(incentive) : '',
-              upsellAmount: upsell > 0 ? String(upsell) : '',
+              shares: sharesFromRow(
+                row?.staff_shares,
+                (row?.handled_by as string) || (row ? '' : defaultHandler),
+                incentive,
+                upsell,
+              ),
               extraSupplies: loadedExtras.map((l) => ({
                 itemId: l.inventory_item_id,
                 qty: String(l.qty),
@@ -275,6 +360,36 @@ export function SessionScheduleModal({
     )
   }
 
+  function updateShare(sessionNumber: number, index: number, patch: Partial<StaffShare>) {
+    setSlots((prev) =>
+      prev.map((slot) => {
+        if (slot.sessionNumber !== sessionNumber) return slot
+        const shares = slot.shares.map((share, i) => (i === index ? { ...share, ...patch } : share))
+        return { ...slot, shares }
+      }),
+    )
+  }
+
+  function addShare(sessionNumber: number) {
+    setSlots((prev) =>
+      prev.map((slot) =>
+        slot.sessionNumber === sessionNumber && slot.shares.length < 3
+          ? { ...slot, shares: [...slot.shares, emptyShare()] }
+          : slot,
+      ),
+    )
+  }
+
+  function removeShare(sessionNumber: number, index: number) {
+    setSlots((prev) =>
+      prev.map((slot) => {
+        if (slot.sessionNumber !== sessionNumber) return slot
+        const shares = slot.shares.filter((_, i) => i !== index)
+        return { ...slot, shares: shares.length ? shares : [emptyShare()] }
+      }),
+    )
+  }
+
   function removeExtraLine(sessionNumber: number, index: number) {
     setSlots((prev) =>
       prev.map((slot) =>
@@ -292,25 +407,50 @@ export function SessionScheduleModal({
     setSaving(true)
     setError('')
 
-    const payload = slots.map((slot) => ({
-      // Always send id — some production tables lack gen_random_uuid() default on id
-      id: slot.id || crypto.randomUUID(),
-      package_id: pkg.id,
-      session_number: slot.sessionNumber,
-      scheduled_date: slot.scheduledDate || null,
-      scheduled_time: slot.scheduledTime ? `${slot.scheduledTime}:00` : null,
-      status: slot.status,
-      notes: slot.notes.trim() || null,
-      handled_by: slot.handledBy.trim() || null,
-      incentive_amount: Math.max(0, Number(slot.incentiveAmount) || 0),
-      upsell_amount: Math.max(0, Number(slot.upsellAmount) || 0),
-      updated_at: new Date().toISOString(),
-    }))
+    const missingStaff = slots.find(
+      (slot) => slot.status === 'finished' && namedShares(slot.shares).length === 0,
+    )
+    if (missingStaff) {
+      setSaving(false)
+      setError(`Session ${missingStaff.sessionNumber} is Finished and needs at least one staff.`)
+      return
+    }
 
-    const { data: upserted, error: upsertErr } = await supabase
+    const payload = slots.map((slot) => {
+      const people = namedShares(slot.shares)
+      return {
+        // Always send id — some production tables lack gen_random_uuid() default on id
+        id: slot.id || crypto.randomUUID(),
+        package_id: pkg.id,
+        session_number: slot.sessionNumber,
+        scheduled_date: slot.scheduledDate || null,
+        scheduled_time: slot.scheduledTime ? `${slot.scheduledTime}:00` : null,
+        status: slot.status,
+        notes: slot.notes.trim() || null,
+        handled_by: people[0]?.name || null,
+        incentive_amount: people.reduce((sum, person) => sum + person.incentive, 0),
+        upsell_amount: people.reduce((sum, person) => sum + person.upsell, 0),
+        staff_shares: people.map((person) => ({
+          staffName: person.name,
+          incentiveAmount: person.incentive,
+          upsellAmount: person.upsell,
+        })),
+        updated_at: new Date().toISOString(),
+      }
+    })
+
+    let { data: upserted, error: upsertErr } = await supabase
       .from('client_session_slots')
       .upsert(payload, { onConflict: 'package_id,session_number' })
       .select('id, session_number, handled_by, incentive_amount, status, scheduled_date')
+
+    if (upsertErr?.message.includes('staff_shares')) {
+      const withoutShares = payload.map(({ staff_shares: _shares, ...row }) => row)
+      ;({ data: upserted, error: upsertErr } = await supabase
+        .from('client_session_slots')
+        .upsert(withoutShares, { onConflict: 'package_id,session_number' })
+        .select('id, session_number, handled_by, incentive_amount, status, scheduled_date'))
+    }
 
     if (upsertErr) {
       setSaving(false)
@@ -393,7 +533,8 @@ export function SessionScheduleModal({
     try {
       for (const slot of slots) {
         const slotId = slotsByNumber.get(slot.sessionNumber) || slot.id
-        const handler = slot.handledBy.trim() || pkg.administered_by?.trim() || null
+        const handler =
+          namedShares(slot.shares)[0]?.name || pkg.administered_by?.trim() || null
         await syncSessionSlotAppointment({
           packageId: pkg.id,
           sessionNumber: slot.sessionNumber,
@@ -409,53 +550,95 @@ export function SessionScheduleModal({
           customerEmail,
         })
 
-        const incentiveAmt = Math.max(0, Number(slot.incentiveAmount) || 0)
-        const upsellAmt = Math.max(0, Number(slot.upsellAmount) || 0)
-        if (slot.status === 'finished' && slotId && handler) {
+        const people = namedShares(slot.shares)
+        const saleTotal = Math.max(
+          0,
+          Number(pkg.package_amount || 0) - Number(pkg.discount_amount || 0),
+        )
+        if (slot.status === 'finished' && slotId && people.length) {
           const visitDate = slot.scheduledDate || new Date().toISOString().slice(0, 10)
-          const profileId = profiles.find((p) => p.full_name === handler)?.id ?? null
-          const drafts: { type: 'service_commission' | 'upsell'; amount: number; label: string }[] = []
-          if (incentiveAmt > 0) {
-            drafts.push({ type: 'service_commission', amount: incentiveAmt, label: 'service incentive' })
-          }
-          if (upsellAmt > 0) {
-            drafts.push({ type: 'upsell', amount: upsellAmt, label: 'upsell incentive' })
-          }
-          for (const draft of drafts) {
-            const payout = {
-              branch_id: issueBranch,
-              profile_id: profileId,
-              staff_name: handler,
-              incentive_type: draft.type,
-              period_start: visitDate,
-              period_end: visitDate,
-              sales_amount: 0,
-              computed_amount: draft.amount,
-              adjustment: 0,
-              final_amount: draft.amount,
-              source: 'session_finished' as const,
-              status: 'draft' as const,
-              notes: `${pkg.service_name} · Session ${slot.sessionNumber} · ${pkg.customer_name}`,
-              session_slot_id: slotId,
-              created_by: user?.id && isUuid(user.id) ? user.id : null,
+          const kept = new Set<string>()
+          for (const person of people) {
+            const profileId = profiles.find((p) => p.full_name === person.name)?.id ?? null
+            const drafts: { type: 'service_commission' | 'upsell'; amount: number; label: string }[] =
+              []
+            if (person.incentive > 0) {
+              drafts.push({
+                type: 'service_commission',
+                amount: person.incentive,
+                label: 'service incentive',
+              })
             }
-            const { data: existingInc } = await supabase
-              .from('incentive_payouts')
-              .select('id')
-              .eq('session_slot_id', slotId)
-              .eq('incentive_type', draft.type)
-              .maybeSingle()
-            const { error: incErr } = existingInc?.id
-              ? await supabase.from('incentive_payouts').update(payout).eq('id', existingInc.id)
-              : await supabase.from('incentive_payouts').insert(payout)
-            if (incErr) {
-              deductNotes.push(
-                `Session ${slot.sessionNumber}: ${draft.label} not saved — run supabase/add_manual_session_upsell.sql (${incErr.message})`,
-              )
-            } else {
-              deductNotes.push(
-                `Session ${slot.sessionNumber}: ₱${draft.amount.toLocaleString('en-PH')} ${draft.label} draft for ${handler}`,
-              )
+            if (person.upsell > 0) {
+              drafts.push({ type: 'upsell', amount: person.upsell, label: 'upsell incentive' })
+            }
+            for (const draft of drafts) {
+              kept.add(`${draft.type}:${person.name.toLowerCase()}`)
+              const payout = {
+                branch_id: issueBranch,
+                profile_id: profileId,
+                staff_name: person.name,
+                incentive_type: draft.type,
+                period_start: visitDate,
+                period_end: visitDate,
+                sales_amount: saleTotal,
+                computed_amount: draft.amount,
+                adjustment: 0,
+                final_amount: draft.amount,
+                source: 'session_finished' as const,
+                notes: `${pkg.service_name} · Session ${slot.sessionNumber} · ${pkg.customer_name}`,
+                customer_name: pkg.customer_name,
+                service_name: pkg.service_name,
+                session_slot_id: slotId,
+                created_by: user?.id && isUuid(user.id) ? user.id : null,
+              }
+              const { data: existingInc } = await supabase
+                .from('incentive_payouts')
+                .select('id')
+                .eq('session_slot_id', slotId)
+                .eq('incentive_type', draft.type)
+                .eq('staff_name', person.name)
+                .maybeSingle()
+              let incErr = existingInc?.id
+                ? (
+                    await supabase.from('incentive_payouts').update(payout).eq('id', existingInc.id)
+                  ).error
+                : (await supabase.from('incentive_payouts').insert({ ...payout, status: 'draft' }))
+                    .error
+              if (incErr?.message.includes('customer_name') || incErr?.message.includes('service_name')) {
+                const { customer_name: _client, service_name: _service, ...legacy } = payout
+                incErr = existingInc?.id
+                  ? (await supabase.from('incentive_payouts').update(legacy).eq('id', existingInc.id))
+                      .error
+                  : (
+                      await supabase
+                        .from('incentive_payouts')
+                        .insert({ ...legacy, status: 'draft' })
+                    ).error
+              }
+              if (incErr) {
+                deductNotes.push(
+                  `Session ${slot.sessionNumber}: ${draft.label} for ${person.name} not saved — run supabase/add_session_staff_splits.sql (${incErr.message})`,
+                )
+              } else {
+                deductNotes.push(
+                  `Session ${slot.sessionNumber}: ₱${draft.amount.toLocaleString('en-PH')} ${draft.label} draft for ${person.name}`,
+                )
+              }
+            }
+          }
+
+          const { data: prior } = await supabase
+            .from('incentive_payouts')
+            .select('id, staff_name, incentive_type, status')
+            .eq('session_slot_id', slotId)
+            .eq('source', 'session_finished')
+          for (const row of (prior as
+            | { id: string; staff_name: string; incentive_type: string; status: string }[]
+            | null) ?? []) {
+            const key = `${row.incentive_type}:${String(row.staff_name || '').trim().toLowerCase()}`
+            if (row.status === 'draft' && !kept.has(key)) {
+              await supabase.from('incentive_payouts').delete().eq('id', row.id)
             }
           }
         }
@@ -671,52 +854,87 @@ export function SessionScheduleModal({
                       />
                     </div>
                     <div className="ssm-slot-staff">
-                      <StaffAssignField
-                        compact
-                        label="Handled by (staff)"
-                        value={slot.handledBy}
-                        profiles={profiles}
-                        required={slot.status === 'finished'}
-                        onChange={(value) =>
-                          updateSlot(slot.sessionNumber, { handledBy: value })
-                        }
-                      />
-                      <div className="field">
-                        <label htmlFor={`slot-incentive-${slot.sessionNumber}`}>
-                          Incentive ₱ (optional)
-                        </label>
-                        <input
-                          id={`slot-incentive-${slot.sessionNumber}`}
-                          className="input"
-                          type="number"
-                          min={0}
-                          step="0.01"
-                          disabled={saving}
-                          placeholder="0"
-                          value={slot.incentiveAmount}
-                          onChange={(e) =>
-                            updateSlot(slot.sessionNumber, { incentiveAmount: e.target.value })
-                          }
-                        />
+                      <div className="ssm-share-head">
+                        <strong>Staff on this visit</strong>
+                        <span>Up to 3. Service commission and upsell can be split.</span>
                       </div>
-                      <div className="field">
-                        <label htmlFor={`slot-upsell-${slot.sessionNumber}`}>
-                          Upsell incentive ₱ (optional)
-                        </label>
-                        <input
-                          id={`slot-upsell-${slot.sessionNumber}`}
-                          className="input"
-                          type="number"
-                          min={0}
-                          step="0.01"
+                      {slot.shares.map((share, index) => (
+                        <div className="ssm-share-row" key={`${slot.sessionNumber}-share-${index}`}>
+                          <StaffAssignField
+                            compact
+                            label={index === 0 ? 'Staff' : `Staff ${index + 1}`}
+                            value={share.staffName}
+                            profiles={profiles}
+                            required={slot.status === 'finished' && index === 0}
+                            onChange={(value) =>
+                              updateShare(slot.sessionNumber, index, { staffName: value })
+                            }
+                          />
+                          <div className="field">
+                            <label htmlFor={`slot-incentive-${slot.sessionNumber}-${index}`}>
+                              Service commission ₱
+                            </label>
+                            <input
+                              id={`slot-incentive-${slot.sessionNumber}-${index}`}
+                              className="input"
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              disabled={saving}
+                              placeholder="0"
+                              value={share.incentiveAmount}
+                              onChange={(e) =>
+                                updateShare(slot.sessionNumber, index, {
+                                  incentiveAmount: e.target.value,
+                                })
+                              }
+                            />
+                          </div>
+                          <div className="field">
+                            <label htmlFor={`slot-upsell-${slot.sessionNumber}-${index}`}>
+                              Upsell incentive ₱
+                            </label>
+                            <input
+                              id={`slot-upsell-${slot.sessionNumber}-${index}`}
+                              className="input"
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              disabled={saving}
+                              placeholder="0"
+                              value={share.upsellAmount}
+                              onChange={(e) =>
+                                updateShare(slot.sessionNumber, index, {
+                                  upsellAmount: e.target.value,
+                                })
+                              }
+                            />
+                          </div>
+                          {slot.shares.length > 1 ? (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm ssm-share-remove"
+                              disabled={saving}
+                              onClick={() => removeShare(slot.sessionNumber, index)}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          ) : (
+                            <span />
+                          )}
+                        </div>
+                      ))}
+                      {slot.shares.length < 3 ? (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
                           disabled={saving}
-                          placeholder="0"
-                          value={slot.upsellAmount}
-                          onChange={(e) =>
-                            updateSlot(slot.sessionNumber, { upsellAmount: e.target.value })
-                          }
-                        />
-                      </div>
+                          onClick={() => addShare(slot.sessionNumber)}
+                        >
+                          <Plus size={14} style={{ marginRight: 6 }} />
+                          Add staff
+                        </button>
+                      ) : null}
                     </div>
                   </div>
 
