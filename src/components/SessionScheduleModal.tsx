@@ -50,6 +50,7 @@ export type SessionSlotStatus = 'pending' | 'scheduled' | 'finished' | 'cancelle
 type StaffShare = {
   staffName: string
   incentiveAmount: string
+  upsellSalesAmount: string
   upsellAmount: string
 }
 
@@ -90,7 +91,7 @@ const STATUS_OPTIONS: { value: SessionSlotStatus; label: string }[] = [
 ]
 
 function emptyShare(staffName = ''): StaffShare {
-  return { staffName, incentiveAmount: '', upsellAmount: '' }
+  return { staffName, incentiveAmount: '', upsellSalesAmount: '', upsellAmount: '' }
 }
 
 function moneyField(value: number) {
@@ -102,6 +103,7 @@ function sharesFromRow(
   handledBy: string,
   incentive: number,
   upsell: number,
+  upsellSales = 0,
 ): StaffShare[] {
   if (Array.isArray(raw)) {
     const parsed = raw
@@ -111,15 +113,19 @@ function sharesFromRow(
           staff_name?: string
           incentiveAmount?: number | string
           incentive_amount?: number | string
+          upsellSalesAmount?: number | string
+          upsell_sales_amount?: number | string
           upsellAmount?: number | string
           upsell_amount?: number | string
         }
         const staffName = String(row.staffName || row.staff_name || '').trim()
         const inc = Number(row.incentiveAmount ?? row.incentive_amount ?? 0)
+        const upSales = Number(row.upsellSalesAmount ?? row.upsell_sales_amount ?? 0)
         const up = Number(row.upsellAmount ?? row.upsell_amount ?? 0)
         return {
           staffName,
           incentiveAmount: moneyField(inc),
+          upsellSalesAmount: moneyField(upSales),
           upsellAmount: moneyField(up),
         }
       })
@@ -131,6 +137,7 @@ function sharesFromRow(
     {
       staffName: handledBy,
       incentiveAmount: moneyField(incentive),
+      upsellSalesAmount: moneyField(upsellSales),
       upsellAmount: moneyField(upsell),
     },
   ]
@@ -138,7 +145,7 @@ function sharesFromRow(
 
 function namedShares(shares: StaffShare[]) {
   const seen = new Set<string>()
-  const out: { name: string; incentive: number; upsell: number }[] = []
+  const out: { name: string; incentive: number; upsellSales: number; upsell: number }[] = []
   for (const share of shares) {
     const name = share.staffName.trim()
     if (!name) continue
@@ -148,6 +155,7 @@ function namedShares(shares: StaffShare[]) {
     out.push({
       name,
       incentive: Math.max(0, Number(share.incentiveAmount) || 0),
+      upsellSales: Math.max(0, Number(share.upsellSalesAmount) || 0),
       upsell: Math.max(0, Number(share.upsellAmount) || 0),
     })
     if (out.length === 3) break
@@ -429,10 +437,12 @@ export function SessionScheduleModal({
         notes: slot.notes.trim() || null,
         handled_by: people[0]?.name || null,
         incentive_amount: people.reduce((sum, person) => sum + person.incentive, 0),
+        upsell_sales_amount: people.reduce((sum, person) => sum + person.upsellSales, 0),
         upsell_amount: people.reduce((sum, person) => sum + person.upsell, 0),
         staff_shares: people.map((person) => ({
           staffName: person.name,
           incentiveAmount: person.incentive,
+          upsellSalesAmount: person.upsellSales,
           upsellAmount: person.upsell,
         })),
         updated_at: new Date().toISOString(),
@@ -444,8 +454,10 @@ export function SessionScheduleModal({
       .upsert(payload, { onConflict: 'package_id,session_number' })
       .select('id, session_number, handled_by, incentive_amount, status, scheduled_date')
 
-    if (upsertErr?.message.includes('staff_shares')) {
-      const withoutShares = payload.map(({ staff_shares: _shares, ...row }) => row)
+    if (upsertErr?.message.includes('staff_shares') || upsertErr?.message.includes('upsell_sales_amount')) {
+      const withoutShares = payload.map(
+        ({ staff_shares: _shares, upsell_sales_amount: _sales, ...row }) => row,
+      )
       ;({ data: upserted, error: upsertErr } = await supabase
         .from('client_session_slots')
         .upsert(withoutShares, { onConflict: 'package_id,session_number' })
@@ -455,8 +467,10 @@ export function SessionScheduleModal({
     if (upsertErr) {
       setSaving(false)
       setError(
-        upsertErr.message.includes('upsell_amount')
-          ? `${upsertErr.message} — run supabase/add_manual_session_upsell.sql in Supabase.`
+        upsertErr.message.includes('upsell_sales_amount')
+          ? `${upsertErr.message} — run supabase/add_upsell_sales_amount.sql in Supabase.`
+          : upsertErr.message.includes('upsell_amount')
+            ? `${upsertErr.message} — run supabase/add_manual_session_upsell.sql in Supabase.`
           : upsertErr.message.includes('handled_by') || upsertErr.message.includes('incentive_amount')
             ? `${upsertErr.message} — run supabase/add_session_staff_incentives.sql in Supabase.`
           : upsertErr.message.includes('client_session_slots') ||
@@ -560,17 +574,28 @@ export function SessionScheduleModal({
           const kept = new Set<string>()
           for (const person of people) {
             const profileId = profiles.find((p) => p.full_name === person.name)?.id ?? null
-            const drafts: { type: 'service_commission' | 'upsell'; amount: number; label: string }[] =
-              []
+            const drafts: {
+              type: 'service_commission' | 'upsell'
+              amount: number
+              sales: number
+              label: string
+            }[] = []
             if (person.incentive > 0) {
               drafts.push({
                 type: 'service_commission',
                 amount: person.incentive,
+                sales: saleTotal,
                 label: 'service incentive',
               })
             }
             if (person.upsell > 0) {
-              drafts.push({ type: 'upsell', amount: person.upsell, label: 'upsell incentive' })
+              drafts.push({
+                type: 'upsell',
+                amount: person.upsell,
+                // Entered upsell sales per staff; fall back to package total for old rows.
+                sales: person.upsellSales > 0 ? person.upsellSales : saleTotal,
+                label: 'upsell incentive',
+              })
             }
             for (const draft of drafts) {
               kept.add(`${draft.type}:${person.name.toLowerCase()}`)
@@ -581,7 +606,7 @@ export function SessionScheduleModal({
                 incentive_type: draft.type,
                 period_start: visitDate,
                 period_end: visitDate,
-                sales_amount: saleTotal,
+                sales_amount: draft.sales,
                 computed_amount: draft.amount,
                 adjustment: 0,
                 final_amount: draft.amount,
@@ -856,7 +881,10 @@ export function SessionScheduleModal({
                     <div className="ssm-slot-staff">
                       <div className="ssm-share-head">
                         <strong>Staff on this visit</strong>
-                        <span>Up to 3. Service commission and upsell can be split.</span>
+                        <span>
+                          Up to 3. Service commission and upsell can be split. Upsell sales amount is
+                          the sale that earned that staff&apos;s upsell.
+                        </span>
                       </div>
                       {slot.shares.map((share, index) => (
                         <div className="ssm-share-row" key={`${slot.sessionNumber}-share-${index}`}>
@@ -886,6 +914,26 @@ export function SessionScheduleModal({
                               onChange={(e) =>
                                 updateShare(slot.sessionNumber, index, {
                                   incentiveAmount: e.target.value,
+                                })
+                              }
+                            />
+                          </div>
+                          <div className="field">
+                            <label htmlFor={`slot-upsell-sales-${slot.sessionNumber}-${index}`}>
+                              Upsell sales amount ₱
+                            </label>
+                            <input
+                              id={`slot-upsell-sales-${slot.sessionNumber}-${index}`}
+                              className="input"
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              disabled={saving}
+                              placeholder="0"
+                              value={share.upsellSalesAmount}
+                              onChange={(e) =>
+                                updateShare(slot.sessionNumber, index, {
+                                  upsellSalesAmount: e.target.value,
                                 })
                               }
                             />

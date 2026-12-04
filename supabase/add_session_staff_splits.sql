@@ -5,7 +5,7 @@ alter table public.client_session_slots
   add column if not exists staff_shares jsonb not null default '[]'::jsonb;
 
 comment on column public.client_session_slots.staff_shares is
-  'Staff who share this visit. Each item: staffName, incentiveAmount, upsellAmount.';
+  'Staff who share this visit. Each item: staffName, incentiveAmount, upsellSalesAmount, upsellAmount.';
 
 alter table public.incentive_payouts
   add column if not exists customer_name text;

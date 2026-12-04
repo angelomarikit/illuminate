@@ -445,13 +445,16 @@ export function Incentives() {
   const byStaffTotals = useMemo(() => {
     const map = new Map<
       string,
-      { service: number; product: number; upsell: number }
+      { service: number; product: number; upsellSales: number; upsell: number }
     >()
     for (const p of filteredPayouts) {
-      const cur = map.get(p.staff_name) ?? { service: 0, product: 0, upsell: 0 }
+      const cur = map.get(p.staff_name) ?? { service: 0, product: 0, upsellSales: 0, upsell: 0 }
       if (p.incentive_type === 'service_commission') cur.service += p.final_amount
       else if (p.incentive_type === 'product_incentive') cur.product += p.final_amount
-      else if (p.incentive_type === 'upsell') cur.upsell += p.final_amount
+      else if (p.incentive_type === 'upsell') {
+        cur.upsell += p.final_amount
+        cur.upsellSales += Number(p.sales_amount || 0)
+      }
       map.set(p.staff_name, cur)
     }
     return [...map.entries()].sort(
@@ -465,7 +468,7 @@ export function Incentives() {
       <PageHeader
         kicker="HR"
         title="Incentives & commission"
-        subtitle="Each staff has their own service commission, product incentive, and upsell. A visit can be split across up to 3 staff."
+        subtitle="Each staff has their own service commission, product incentive, and upsell — with the upsell sales that earned it. A visit can be split across up to 3 staff."
         actions={
           <button
             className="btn btn-primary"
@@ -655,6 +658,7 @@ export function Incentives() {
                         <th>Staff</th>
                         <th>Service commission</th>
                         <th>Product incentive</th>
+                        <th>Upsell sales</th>
                         <th>Upsell incentive</th>
                       </tr>
                     </thead>
@@ -672,6 +676,7 @@ export function Incentives() {
                           </td>
                           <td>{formatCurrency(amounts.service)}</td>
                           <td>{formatCurrency(amounts.product)}</td>
+                          <td>{formatCurrency(amounts.upsellSales)}</td>
                           <td>{formatCurrency(amounts.upsell)}</td>
                         </tr>
                       ))}
